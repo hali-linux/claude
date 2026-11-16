@@ -596,22 +596,44 @@
     }
   }
 
+  // Copy the terminal selection to the clipboard and clear it, so that the
+  // next Ctrl+C goes to the shell again.
+  function copySelection(tab, ev, allowNativeCopy) {
+    const selection = tab.term.getSelection();
+    if (selection && navigator.clipboard) {
+      ev.preventDefault();
+      navigator.clipboard.writeText(selection).then(
+        () => tab.term.clearSelection(),
+        () => toast("클립보드에 복사할 수 없습니다.", "error"),
+      );
+    } else if (selection && allowNativeCopy) {
+      // No async clipboard API (plain http): let the browser fire its native
+      // copy event, which xterm.js fills with the selection.
+      setTimeout(() => tab.term.clearSelection(), 0);
+    } else {
+      ev.preventDefault(); // Ctrl+Shift+C would open the browser's devtools
+    }
+  }
+
+  // Copy and paste work like CloudShell / Windows Terminal:
+  //   Ctrl+C       copy when text is selected, otherwise ^C (interrupt)
+  //   Ctrl+V       paste
+  //   Ctrl+Shift+C / Ctrl+Shift+V   always copy / paste
   function terminalKeyHandler(ev, tab) {
     if (ev.type !== "keydown") return true;
     // App shortcuts are executed by the document listener below (the event
     // bubbles up from xterm's textarea); xterm.js must just ignore them.
     if (appShortcut(ev)) return false;
-    const ctrlShift = ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey;
-    if (ctrlShift && ev.code === "KeyC") {
-      const selection = tab.term.getSelection();
-      if (selection && navigator.clipboard) {
-        navigator.clipboard.writeText(selection).catch(() => toast("클립보드에 복사할 수 없습니다.", "error"));
-      }
-      ev.preventDefault();
+    if (ev.altKey || ev.metaKey || !ev.ctrlKey) return true;
+    if (ev.code === "KeyC") {
+      if (!ev.shiftKey && !tab.term.hasSelection()) return true;
+      copySelection(tab, ev, !ev.shiftKey);
       return false;
     }
-    if (ctrlShift && ev.code === "KeyV") {
-      // Let the browser fire its native paste event; xterm.js handles it.
+    if (ev.code === "KeyV") {
+      // Returning false without preventDefault() lets the browser fire its
+      // native paste event, which xterm.js handles (bracketed paste included)
+      // without asking for clipboard-read permission.
       return false;
     }
     return true;
