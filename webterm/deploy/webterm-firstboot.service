@@ -1,0 +1,17 @@
+[Unit]
+Description=WebTerm: create this machine's own TLS certificate (first boot of an image)
+Documentation=file:///opt/webterm/README.md
+# Enabled by deploy/prepare-image.sh, which also deletes the image's
+# certificate.  Runs once before httpd and then disables itself, so later
+# boots do not wait for the network because of it.
+Wants=network-online.target
+After=network-online.target
+Before=httpd.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/webterm/bin/webterm-mkcert
+ExecStartPost=/usr/bin/systemctl --no-reload disable webterm-firstboot.service
+
+[Install]
+WantedBy=multi-user.target

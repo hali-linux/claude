@@ -83,7 +83,7 @@ sudo ./deploy/install.sh --server-name shell.example.com --add-user alice
 4. `/etc/webterm/webterm.conf`(설정), `/etc/pam.d/webterm`(PAM) 생성 — 이미 있으면 유지
 5. SELinux: 내부 포트(8022)를 `http_port_t` 로 등록, `httpd_can_network_relay` 켜기
 6. systemd 서비스 `webterm-helper`, `webterm` 등록 및 시작
-7. TLS 인증서가 없으면 자체 서명 인증서 생성 (`/etc/pki/tls/certs/webterm.crt`)
+7. TLS 인증서가 없으면 자체 서명 인증서 생성 (`/etc/pki/tls/certs/webterm.crt`, `/opt/webterm/bin/webterm-mkcert`)
 8. `/etc/httpd/conf.d/webterm.conf` 가상 호스트 생성 → `httpd -t` 검사 → httpd 시작
 9. firewalld 가 켜져 있으면 http/https 허용
 10. 서비스와 HTTPS 프록시 동작 확인
@@ -98,7 +98,8 @@ sudo ./deploy/install.sh --server-name shell.example.com --add-user alice
 | `--wheelhouse DIR` | 오프라인 설치용 wheel 디렉터리 |
 | `--no-firewall` | firewalld 를 건드리지 않음 |
 
-> 이 스크립트는 전용 가상 호스트(`*:80`, `*:443`)를 만들기 때문에 **httpd 의 기본 사이트가 됩니다.**
+> 이 스크립트는 전용 가상 호스트(`*:80`, `*:443`, `ServerAlias *`)를 만들기 때문에 **어떤 주소(IP, 도메인,
+> `127.0.0.1`)로 접속해도 WebTerm 이 응답합니다.** DHCP 로 IP 가 바뀌어도 그대로 접속할 수 있습니다.
 > 이미 다른 웹사이트를 운영 중인 서버라면 아래 “기존 웹사이트의 하위 경로에 붙이기”를 참고하세요.
 
 ### 업그레이드 / 제거
@@ -122,6 +123,42 @@ python3.12 -m pip download -r requirements.txt -d wheelhouse
 # 대상 서버에서 (httpd, mod_ssl, python3.12 등은 로컬 저장소/ISO 로 설치)
 sudo ./deploy/install.sh --wheelhouse ./wheelhouse --server-name 10.0.0.5
 ```
+
+### 가상 머신 이미지(OVA)로 나눠 주기
+
+WebTerm 을 설치한 가상 머신을 OVA 로 내보내 다른 사람에게 줄 때는, 내보내기 **직전에**
+VMware/VirtualBox 콘솔에서 `prepare-image.sh` 를 실행합니다.
+
+```bash
+unset HISTFILE                                  # 이 셸의 명령 기록이 종료 때 저장되지 않도록
+cd webterm-src/webterm
+sudo ./deploy/prepare-image.sh --dry-run        # 무엇을 하는지 먼저 확인
+sudo ./deploy/prepare-image.sh                  # yes 입력 → 정리 후 전원이 꺼짐
+```
+
+정리가 끝나 전원이 꺼지면 **다시 켜지 말고** 그대로 OVA 로 내보냅니다. 스크립트가 하는 일:
+
+- SSH 호스트 키, `/etc/machine-id`, WebTerm TLS 인증서/개인 키 삭제 — 복사본마다 첫 부팅 때 새로
+  만들어집니다(인증서는 `webterm-firstboot.service`). 그대로 두면 모든 복사본이 같은 키를 갖게 되어
+  OVA 를 가진 사람이 다른 사람의 WebTerm 통신을 풀어 볼 수 있고, 같은 네트워크에서 DHCP 주소가 겹칩니다.
+- SSH `authorized_keys`, 명령 기록, 로그, dnf 캐시, `/tmp`, DHCP 임대 정보 삭제
+- 빈 디스크 공간과 스왑을 0 으로 채움 — 지운 파일의 내용이 디스크에 남아 OVA 에 들어가지 않도록.
+  씬(thin) 디스크는 이 동안 호스트 디스크 사용량이 가상 디스크 크기까지 늘어나므로, 이미지를 만들
+  가상 머신은 디스크를 작게(예: 20GB) 잡는 것이 좋습니다. 끝난 뒤 VMware 의 “디스크 압축(Compact)”으로
+  호스트 공간을 되찾을 수 있습니다.
+
+이미지를 작게 만들려면 설치 후 가상 머신에 필요 없는 패키지도 지웁니다 (Rocky Linux 9 최소 설치 기준):
+
+```bash
+sudo dnf -y remove linux-firmware 'iwl*-firmware' dracut-config-rescue   # 실제 하드웨어용 펌웨어, 복구 커널
+sudo rm -f /boot/*rescue* /boot/loader/entries/*rescue*
+echo 'excludepkgs=*-firmware' | sudo tee -a /etc/dnf/dnf.conf            # 커널 업데이트 때 다시 깔리지 않도록
+rpm -q glibc-all-langpacks && sudo dnf -y install glibc-langpack-en glibc-langpack-ko \
+    && sudo dnf -y remove glibc-all-langpacks                            # 언어팩은 영어/한국어만
+```
+
+받는 사람에게는 로그인 계정(예: `rocky`)의 비밀번호를 알려 주고, 처음 로그인한 뒤 `passwd` 로 바꾸게
+하세요. 인증서는 자체 서명이라 브라우저 경고가 뜹니다.
 
 ## 사용자 관리
 

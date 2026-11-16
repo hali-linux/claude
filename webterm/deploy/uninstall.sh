@@ -16,7 +16,9 @@ msg() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 
 msg "서비스 중지"
 systemctl disable --now webterm.service webterm-helper.service 2>/dev/null || true
-rm -f /etc/systemd/system/webterm.service /etc/systemd/system/webterm-helper.service
+systemctl disable webterm-firstboot.service 2>/dev/null || true
+rm -f /etc/systemd/system/webterm.service /etc/systemd/system/webterm-helper.service \
+    /etc/systemd/system/webterm-firstboot.service
 systemctl daemon-reload
 
 msg "httpd 설정 제거"

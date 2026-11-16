@@ -129,6 +129,7 @@ find "$APP_DIR/webterm.new" -name '__pycache__' -type d -prune -exec rm -rf {} +
 rm -rf "$APP_DIR/webterm"
 mv "$APP_DIR/webterm.new" "$APP_DIR/webterm"
 install -m 0644 "$SRC_DIR/requirements.txt" "$SRC_DIR/README.md" "$APP_DIR/"
+install -D -m 0755 "$SRC_DIR/deploy/webterm-mkcert.sh" "$APP_DIR/bin/webterm-mkcert"
 chown -R root:root "$APP_DIR/webterm"
 find "$APP_DIR/webterm" -type d -exec chmod 0755 {} +
 find "$APP_DIR/webterm" -type f -exec chmod 0644 {} +
@@ -196,6 +197,8 @@ fi
 msg "systemd 서비스 등록: webterm-helper, webterm"
 sed "s|@PYTHON@|$PYTHON|g" "$SRC_DIR/deploy/webterm-helper.service" > /etc/systemd/system/webterm-helper.service
 install -m 0644 "$SRC_DIR/deploy/webterm.service" /etc/systemd/system/webterm.service
+# Not enabled here: prepare-image.sh enables it for the image's first boot.
+install -m 0644 "$SRC_DIR/deploy/webterm-firstboot.service" /etc/systemd/system/webterm-firstboot.service
 chmod 0644 /etc/systemd/system/webterm-helper.service
 systemctl daemon-reload
 systemctl enable webterm-helper.service webterm.service >/dev/null
@@ -219,25 +222,12 @@ fi
 if [[ -z $SERVER_NAME ]]; then
     SERVER_NAME=$(hostname -f 2>/dev/null || hostname)
 fi
-is_ip() { [[ $1 =~ ^[0-9]+(\.[0-9]+){3}$ || $1 == *:* ]]; }
 if [[ -z $CERT_FILE ]]; then
     CERT_FILE=$DEFAULT_CERT
     KEY_FILE=$DEFAULT_KEY
-    if [[ ! -f $CERT_FILE || ! -f $KEY_FILE ]]; then
+    if [[ ! -s $CERT_FILE || ! -s $KEY_FILE ]]; then
         msg "자체 서명 TLS 인증서 생성: $CERT_FILE"
-        san="DNS:localhost,IP:127.0.0.1"
-        if is_ip "$SERVER_NAME"; then san="IP:$SERVER_NAME,$san"; else san="DNS:$SERVER_NAME,$san"; fi
-        for ip in $(hostname -I 2>/dev/null || true); do
-            [[ $ip == "$SERVER_NAME" ]] || san="$san,IP:$ip"
-        done
-        (umask 077; openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes \
-            -keyout "$KEY_FILE" -out "$CERT_FILE" -subj "/CN=$SERVER_NAME" \
-            -addext "subjectAltName=$san" \
-            -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
-            -addext "extendedKeyUsage=serverAuth" 2>/dev/null)
-        chmod 0644 "$CERT_FILE"
-        chmod 0600 "$KEY_FILE"
-        command -v restorecon >/dev/null && restorecon -F "$CERT_FILE" "$KEY_FILE" || true
+        "$APP_DIR/bin/webterm-mkcert" --name "$SERVER_NAME" --cert "$CERT_FILE" --key "$KEY_FILE" --force
     fi
 fi
 
