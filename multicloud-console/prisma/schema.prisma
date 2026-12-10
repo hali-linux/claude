@@ -1,0 +1,333 @@
+// 멀티클라우드 콘솔(MCC) 데이터베이스 스키마
+//
+// Cloudforet(https://github.com/cloudforet-io)의 마이크로서비스 구조를
+// 단일 서버(Rocky Linux)에 설치하기 쉬운 형태로 단순화했다.
+//
+//   Cloudforet 서비스      →  이 스키마
+//   ───────────────────────────────────────────────
+//   identity (User, Project, ServiceAccount)  →  User, Session, Project, CloudAccount
+//   secret   (암호화된 자격증명)               →  CloudAccount.encryptedSecret (AES-256-GCM)
+//   inventory (Collector, CloudService)        →  CollectionJob, Resource
+//   cost-analysis (DataSource, Cost, Budget)   →  CostRecord, Budget
+//   alert-manager / notification               →  Alert (+ Webhook 알림)
+//   config / board 등                          →  AuditLog, WorkerHeartbeat
+//
+// 설계 원칙
+// - 클라우드 자격증명은 평문으로 절대 저장하지 않는다(encryptedSecret).
+// - 리소스는 (accountId, resourceId)로 식별하고, 수집 때 보이지 않으면 deletedAt을 기록한다(Soft Delete).
+// - 세션 토큰은 원문이 아닌 HMAC 해시만 저장한다.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// ADMIN: 전체 관리(계정·자격증명·사용자) / OPERATOR: 수집 실행·VM 제어·알림 처리 / VIEWER: 조회만
+enum UserRole {
+  ADMIN
+  OPERATOR
+  VIEWER
+}
+
+enum Provider {
+  AWS
+  AZURE
+  GCP
+}
+
+enum AccountStatus {
+  PENDING
+  ACTIVE
+  ERROR
+  DISABLED
+}
+
+enum ResourceCategory {
+  COMPUTE
+  STORAGE
+  DATABASE
+  NETWORK
+  SERVERLESS
+  CONTAINER
+  OTHER
+}
+
+enum JobType {
+  INVENTORY
+  COST
+}
+
+enum JobTrigger {
+  MANUAL
+  SCHEDULE
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  PARTIAL
+  FAILED
+  CANCELED
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  name               String    @db.VarChar(50)
+  email              String    @unique @db.VarChar(255) // 소문자로 정규화
+  passwordHash       String
+  role               UserRole  @default(VIEWER)
+  isActive           Boolean   @default(true)
+  mustChangePassword Boolean   @default(false)
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  sessions  Session[]
+  auditLogs AuditLog[]
+  jobs      CollectionJob[]
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  userId     String
+  tokenHash  String   @unique
+  expiresAt  DateTime
+  lastUsedAt DateTime @default(now())
+  userAgent  String?  @db.VarChar(255)
+  ip         String?  @db.VarChar(64)
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+/// 클라우드 계정을 업무 단위로 묶는 그룹 (Cloudforet의 Project)
+model Project {
+  id          String   @id @default(cuid())
+  name        String   @unique @db.VarChar(80)
+  description String?  @db.VarChar(500)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  accounts CloudAccount[]
+  budgets  Budget[]
+}
+
+/// 클라우드 계정 (Cloudforet의 Service Account + Secret)
+///  - AWS:   externalId = 12자리 계정 ID
+///  - Azure: externalId = 구독(Subscription) ID
+///  - GCP:   externalId = 프로젝트 ID
+model CloudAccount {
+  id         String        @id @default(cuid())
+  name       String        @db.VarChar(80)
+  provider   Provider
+  externalId String        @db.VarChar(128)
+  projectId  String?
+  /// AWS 수집 대상 리전. 비어 있으면 활성화된 모든 리전을 자동으로 찾는다. (Azure/GCP는 전체 리전을 한 번에 조회)
+  regions    String[]      @default([])
+  /// AES-256-GCM으로 암호화된 자격증명 JSON (평문 저장 금지)
+  encryptedSecret String
+  /// 화면 표시용 마스킹 값 (예: AKIA****WXYZ, client-id 일부)
+  secretHint      String?  @db.VarChar(120)
+  /// 비밀이 아닌 공급자별 옵션 (예: GCP billingTable, AWS roleArn)
+  config          Json     @default("{}")
+
+  status         AccountStatus @default(PENDING)
+  statusMessage  String?       @db.VarChar(1000)
+  lastVerifiedAt DateTime?
+
+  collectInventory     Boolean   @default(true)
+  collectCost          Boolean   @default(true)
+  /// 인벤토리 자동 수집 주기(분). 0이면 자동 수집 안 함
+  inventoryIntervalMin Int       @default(60)
+  lastInventoryAt      DateTime?
+  nextInventoryAt      DateTime?
+  lastCostAt           DateTime?
+  nextCostAt           DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project   Project?        @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  resources Resource[]
+  jobs      CollectionJob[]
+  costs     CostRecord[]
+  budgets   Budget[]
+  alerts    Alert[]
+
+  @@unique([provider, externalId])
+  @@index([projectId])
+}
+
+/// 수집된 클라우드 리소스 (Cloudforet의 Cloud Service)
+model Resource {
+  id           String           @id @default(cuid())
+  accountId    String
+  provider     Provider
+  category     ResourceCategory
+  /// 예: aws.ec2.instance, azure.compute.vm, gcp.compute.instance
+  resourceType String           @db.VarChar(80)
+  /// 공급자 내 고유 ID (ARN, Azure Resource ID, GCP selfLink/ID)
+  resourceId   String           @db.VarChar(1024)
+  name         String           @db.VarChar(512)
+  region       String           @default("") @db.VarChar(64)
+  zone         String?          @db.VarChar(64)
+  /// 정규화된 상태 (running, stopped, pending, stopping, terminated, available, ...)
+  state        String?          @db.VarChar(40)
+  instanceType String?          @db.VarChar(80)
+  privateIp    String?          @db.VarChar(64)
+  publicIp     String?          @db.VarChar(64)
+  launchedAt   DateTime?
+  tags         Json             @default("{}")
+  /// 공급자 API 원본 응답(민감한 필드는 제거됨)
+  data         Json             @default("{}")
+  firstSeenAt  DateTime         @default(now())
+  lastSeenAt   DateTime         @default(now())
+  /// 최근 수집에서 발견되지 않으면 삭제된 것으로 표시
+  deletedAt    DateTime?
+
+  account CloudAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, resourceId])
+  @@index([provider, category])
+  @@index([resourceType])
+  @@index([accountId, deletedAt])
+  @@index([deletedAt, category])
+}
+
+/// 수집 작업 큐 겸 이력 (worker가 FOR UPDATE SKIP LOCKED로 가져간다)
+model CollectionJob {
+  id            String     @id @default(cuid())
+  accountId     String
+  type          JobType
+  trigger       JobTrigger @default(MANUAL)
+  status        JobStatus  @default(QUEUED)
+  requestedById String?
+  attempts      Int        @default(0)
+  lockedBy      String?    @db.VarChar(120)
+  /// 처리 통계 (예: { created, updated, deleted, byType: {...}, costRows })
+  stats         Json       @default("{}")
+  /// 부분 실패 목록 [{ scope, message }]
+  errors        Json       @default("[]")
+  message       String?    @db.VarChar(2000)
+  createdAt     DateTime   @default(now())
+  startedAt     DateTime?
+  finishedAt    DateTime?
+
+  account     CloudAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  requestedBy User?        @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([accountId, createdAt])
+}
+
+/// 일별 비용 (Cloudforet의 Cost). 원래 통화(amount)와 기준 통화 환산값(amountBase)을 함께 저장한다.
+model CostRecord {
+  id         String   @id @default(cuid())
+  accountId  String
+  provider   Provider
+  date       DateTime @db.Date
+  service    String   @db.VarChar(200)
+  region     String   @default("") @db.VarChar(64)
+  currency   String   @db.VarChar(8)
+  amount     Decimal  @db.Decimal(18, 6)
+  amountBase Decimal  @db.Decimal(18, 6)
+  updatedAt  DateTime @updatedAt
+
+  account CloudAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, date, service, region])
+  @@index([date])
+  @@index([provider, date])
+}
+
+/// 월 예산. 범위: 전체(둘 다 null) / 프로젝트 / 클라우드 계정
+model Budget {
+  id         String   @id @default(cuid())
+  name       String   @db.VarChar(80)
+  projectId  String?
+  accountId  String?
+  /// 기준 통화 기준 월 예산
+  amount     Decimal  @db.Decimal(18, 2)
+  /// 알림 임계치(%) 예: [50, 80, 100]
+  thresholds Int[]    @default([80, 100])
+  /// 이번 달에 이미 알린 임계치 { "2026-12": [80] } — 같은 알림 반복 방지
+  notified   Json     @default("{}")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  project Project?      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  account CloudAccount? @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  alerts  Alert[]
+}
+
+model Alert {
+  id             String        @id @default(cuid())
+  severity       AlertSeverity @default(WARNING)
+  status         AlertStatus   @default(OPEN)
+  /// budget | collector | account
+  source         String        @db.VarChar(40)
+  title          String        @db.VarChar(200)
+  message        String        @db.VarChar(2000)
+  accountId      String?
+  budgetId       String?
+  /// 같은 원인의 알림이 열려 있는 동안 중복 생성을 막는 키
+  dedupeKey      String?       @db.VarChar(200)
+  acknowledgedBy String?       @db.VarChar(255)
+  acknowledgedAt DateTime?
+  resolvedAt     DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  account CloudAccount? @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  budget  Budget?       @relation(fields: [budgetId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([dedupeKey, status])
+}
+
+/// 누가 무엇을 했는지 (로그인, 자격증명 변경, VM 제어 등)
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  userEmail  String?  @db.VarChar(255)
+  action     String   @db.VarChar(80)
+  targetType String?  @db.VarChar(40)
+  targetId   String?  @db.VarChar(1024)
+  detail     Json     @default("{}")
+  ip         String?  @db.VarChar(64)
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([action])
+}
+
+/// 수집 worker 생존 신호 (화면에 worker 상태 표시)
+model WorkerHeartbeat {
+  id         String   @id @db.VarChar(120)
+  version    String   @db.VarChar(40)
+  startedAt  DateTime
+  lastBeatAt DateTime
+  runningJobs Int     @default(0)
+}

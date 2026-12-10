@@ -1,0 +1,9 @@
+[Unit]
+Description=Multicloud Console - database backup
+After=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/mcc/app/deploy/rocky/backup.sh --quiet
+Nice=10
+IOSchedulingClass=idle

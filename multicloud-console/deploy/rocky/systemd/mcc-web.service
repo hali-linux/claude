@@ -1,0 +1,40 @@
+# 멀티클라우드 콘솔 웹 서버 (Next.js). nginx 가 앞단에서 TLS 를 처리하고 127.0.0.1 로 프록시한다.
+[Unit]
+Description=Multicloud Console - web (Next.js)
+Documentation=file:///opt/mcc/app/README.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mcc
+Group=mcc
+WorkingDirectory=/opt/mcc/app
+EnvironmentFile=/etc/mcc/mcc.env
+Environment=NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start -H ${MCC_BIND} -p ${MCC_PORT} --keepAliveTimeout 65000
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+# 보안 강화
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/mcc/releases
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

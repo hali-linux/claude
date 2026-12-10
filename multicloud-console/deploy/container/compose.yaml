@@ -1,0 +1,72 @@
+# 멀티클라우드 콘솔 — Podman/Docker Compose 배포
+#
+#   cd deploy/container
+#   ./init-env.sh                 # .env (비밀값) 생성
+#   podman compose up -d --build  # 또는 docker compose up -d --build
+#   podman compose exec web mcc-entrypoint cli create-admin --email admin@example.com
+#
+# 웹은 127.0.0.1:3000 에만 공개된다. 외부 접속은 호스트의 nginx 등 TLS 리버스 프록시를 통해 연결하고
+# .env 의 APP_URL 을 실제 접속 주소(https://...)로, TRUST_PROXY=true 로 설정한다.
+
+x-app: &app
+  image: localhost/mcc:latest
+  build:
+    context: ../..
+    dockerfile: deploy/container/Containerfile
+  restart: unless-stopped
+  environment:
+    DATABASE_URL: postgresql://mcc:${POSTGRES_PASSWORD:?.env 를 먼저 만드세요 (./init-env.sh)}@db:5432/mcc
+    AUTH_SECRET: ${AUTH_SECRET:?}
+    ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
+    ENCRYPTION_KEY_PREVIOUS: ${ENCRYPTION_KEY_PREVIOUS:-}
+    APP_URL: ${APP_URL:-http://localhost:3000}
+    TRUST_PROXY: ${TRUST_PROXY:-false}
+    TZ: ${TZ:-Asia/Seoul}
+    COST_BASE_CURRENCY: ${COST_BASE_CURRENCY:-USD}
+    FX_RATES: ${FX_RATES:-}
+    WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+    ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    ALERT_WEBHOOK_FORMAT: ${ALERT_WEBHOOK_FORMAT:-slack}
+    HTTPS_PROXY: ${HTTPS_PROXY:-}
+    NO_PROXY: ${NO_PROXY:-db,localhost,127.0.0.1}
+    NODE_USE_ENV_PROXY: ${NODE_USE_ENV_PROXY:-}
+
+services:
+  db:
+    image: docker.io/library/postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mcc
+      POSTGRES_USER: mcc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data:Z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mcc -d mcc"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  web:
+    <<: *app
+    command: ["web"]
+    ports:
+      - "127.0.0.1:${MCC_PORT:-3000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    healthcheck:
+      disable: true
+    # 실행 중인 수집 작업이 끝날 때까지 기다린다
+    stop_grace_period: 10m
+    depends_on:
+      web:
+        condition: service_healthy
+
+volumes:
+  pgdata:

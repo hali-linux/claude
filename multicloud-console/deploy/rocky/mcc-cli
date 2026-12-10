@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# 멀티클라우드 콘솔 운영 명령 (설치 시 /usr/local/bin/mcc-cli 로 복사됨)
+#   sudo mcc-cli help
+set -Eeuo pipefail
+
+LIB="/opt/mcc/app/deploy/rocky/lib.sh"
+[[ -r "$LIB" ]] || { echo "멀티클라우드 콘솔이 설치되어 있지 않습니다 (${LIB} 없음)." >&2; exit 1; }
+# shellcheck source=lib.sh
+. "$LIB"
+require_root
+
+usage() {
+  cat <<'EOF2'
+사용법: sudo mcc-cli <명령> [옵션]
+
+사용자
+  create-admin --email E [--name N] [--password P]   관리자 생성 (비밀번호 생략 시 임시 비밀번호 발급)
+  create-user  --email E --role OPERATOR|VIEWER|ADMIN [--name N]
+  reset-password --email E                         임시 비밀번호 발급 (잠긴 계정도 다시 활성화)
+
+수집/데이터
+  collect [--account <id|이름>] [--type INVENTORY|COST|ALL]   지금 수집 예약
+  purge                                            보관 기간이 지난 데이터 정리
+  rotate-key                                       ENCRYPTION_KEY 교체 후 자격증명 재암호화
+  demo-seed | demo-clear                           데모 데이터 생성 / 삭제
+
+운영
+  status                                           서비스·worker·데이터 현황
+  logs [web|worker]                                실시간 로그 (journalctl -f)
+  restart                                          웹/worker 재시작
+  backup                                           DB 백업 (/var/backups/mcc)
+  restore <백업파일.dump>                           DB 복원 (현재 데이터를 덮어씀)
+  rollback                                         직전 릴리스로 되돌리기
+  version                                          현재 릴리스 정보
+EOF2
+}
+
+app_tsx() {
+  # 앱 코드를 mcc 사용자 권한으로 실행 (환경파일 자동 로드)
+  run_as_mcc "$MCC_APP" node_modules/.bin/tsx --conditions=react-server --tsconfig tsconfig.json "$@"
+}
+
+cmd="${1:-help}"
+[[ $# -gt 0 ]] && shift
+case "$cmd" in
+  help | -h | --help) usage ;;
+  create-admin | create-user | reset-password | collect | purge | rotate-key)
+    app_tsx scripts/cli.ts "$cmd" "$@" ;;
+  status)
+    if has_systemd; then
+      for u in mcc-web mcc-worker postgresql nginx; do
+        printf '  %-12s %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null || true)"
+      done
+      printf '  %-12s %s\n' "백업 타이머" "$(systemctl show mcc-backup.timer -p NextElapseUSecRealtime --value 2>/dev/null || true)"
+    fi
+    echo "  릴리스       $(basename "$(readlink -f "$MCC_APP")")"
+    app_tsx scripts/cli.ts status ;;
+  demo-seed) app_tsx scripts/demo-seed.ts "$@" ;;
+  demo-clear) app_tsx scripts/demo-seed.ts --clear ;;
+  logs)
+    case "${1:-}" in
+      web) exec journalctl -u mcc-web -f -n 100 ;;
+      worker) exec journalctl -u mcc-worker -f -n 100 ;;
+      *) exec journalctl -u mcc-web -u mcc-worker -f -n 100 ;;
+    esac ;;
+  restart)
+    systemctl restart mcc-web mcc-worker
+    wait_healthy ;;
+  backup) exec "${MCC_APP}/deploy/rocky/backup.sh" "$@" ;;
+  restore) exec "${MCC_APP}/deploy/rocky/restore.sh" "$@" ;;
+  rollback)
+    current="$(readlink -f "$MCC_APP")"
+    prev="$(find "$MCC_RELEASES" -mindepth 1 -maxdepth 1 -type d ! -path "$current" | sort -r | head -n1)"
+    [[ -n "$prev" ]] || die "되돌릴 이전 릴리스가 없습니다."
+    warn "DB 마이그레이션은 되돌리지 않습니다. 스키마가 바뀐 업그레이드였다면 백업 복원이 필요할 수 있습니다."
+    read -r -p "  $(basename "$current") → $(basename "$prev") 로 되돌릴까요? [y/N] " yn
+    [[ "$yn" =~ ^[Yy]$ ]] || exit 0
+    ln -sfn "$prev" "${MCC_APP}.new" && mv -Tf "${MCC_APP}.new" "$MCC_APP"
+    install_systemd_units "$MCC_APP"
+    restart_services
+    wait_healthy
+    ok "되돌림 완료: $(basename "$prev")" ;;
+  version)
+    dir="$(readlink -f "$MCC_APP")"
+    echo "릴리스: $(basename "$dir")"
+    run_as_mcc "$MCC_APP" node -p 'const p=require("./package.json"); p.name+" v"+p.version' ;;
+  *) usage; die "알 수 없는 명령: ${cmd}" ;;
+esac

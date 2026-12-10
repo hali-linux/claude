@@ -1,0 +1,25 @@
+# 멀티클라우드 콘솔 컨테이너 이미지 (Podman / Docker 공용)
+#   podman build -t localhost/mcc:latest -f deploy/container/Containerfile .
+# 같은 이미지로 웹(next start)과 수집 worker 를 모두 실행한다.
+
+FROM docker.io/library/node:22-bookworm-slim AS build
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+# 의존성 레이어 캐시: package*.json 과 Prisma 스키마만 먼저 복사 (postinstall 에서 prisma generate 실행)
+COPY package.json package-lock.json prisma.config.ts ./
+COPY prisma ./prisma
+RUN npm ci --include=dev --no-audit --no-fund --loglevel=error
+COPY . .
+RUN npm run build
+
+FROM docker.io/library/node:22-bookworm-slim
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
+COPY --from=build --chown=node:node /app /app
+COPY --chmod=0755 deploy/container/entrypoint.sh /usr/local/bin/mcc-entrypoint
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+ENTRYPOINT ["mcc-entrypoint"]
+CMD ["web"]

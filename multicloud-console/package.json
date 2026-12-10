@@ -1,0 +1,61 @@
+{
+  "name": "multicloud-console",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AWS · Azure · GCP 통합 관리 웹 콘솔",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "MCC_TEST_NO_DB=1 vitest run tests/unit",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build",
+    "postinstall": "prisma generate",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "worker": "tsx --conditions=react-server --tsconfig tsconfig.json src/worker/main.ts",
+    "cli": "tsx --conditions=react-server --tsconfig tsconfig.json scripts/cli.ts",
+    "demo:seed": "tsx --conditions=react-server --tsconfig tsconfig.json scripts/demo-seed.ts",
+    "demo:clear": "tsx --conditions=react-server --tsconfig tsconfig.json scripts/demo-seed.ts --clear"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cost-explorer": "^3.1188.0",
+    "@aws-sdk/client-ec2": "^3.1188.0",
+    "@aws-sdk/client-eks": "^3.1188.0",
+    "@aws-sdk/client-lambda": "^3.1188.0",
+    "@aws-sdk/client-rds": "^3.1188.0",
+    "@aws-sdk/client-s3": "^3.1188.0",
+    "@aws-sdk/client-sts": "^3.1188.0",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "bcryptjs": "^3.0.3",
+    "dotenv": "^18.0.4",
+    "next": "16.5.1",
+    "pg": "^8.23.1",
+    "prisma": "^7.10.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "server-only": "^0.0.1",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@smithy/types": "^4.21.0",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.20.4",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.5.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}
