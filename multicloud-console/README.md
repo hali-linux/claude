@@ -20,7 +20,7 @@ AWS, Azure, GCP를 **한 화면에서** 관리하는 웹 콘솔입니다. Rocky 
 2. [Rocky Linux 설치](#rocky-linux-설치)
 3. [클라우드 계정 연결 (필요 권한)](#클라우드-계정-연결-필요-권한)
 4. [운영](#운영)
-5. [컨테이너(Podman)로 실행](#컨테이너podman로-실행)
+5. [컨테이너(Docker/Podman)로 실행](#컨테이너dockerpodman로-실행)
 6. [환경 설정](#환경-설정)
 7. [보안](#보안)
 8. [개발](#개발)
@@ -286,19 +286,60 @@ sudo ./deploy/rocky/uninstall.sh --purge  # 모두 삭제
 
 ---
 
-## 컨테이너(Podman)로 실행
+## 컨테이너(Docker/Podman)로 실행
 
-Rocky Linux 기본 Podman(또는 Docker)으로도 실행할 수 있습니다. 같은 이미지로 웹과 worker를 띄우고, 웹 컨테이너가 시작할 때 마이그레이션을 적용합니다.
+Docker Compose나 Rocky Linux의 Podman으로도 실행할 수 있습니다. 한 이미지로 웹과 worker를 띄우고, 웹 컨테이너가 시작할 때 DB 마이그레이션을 적용합니다. 아래 명령의 `docker compose`는 `podman compose`로 바꿔 써도 됩니다.
 
 ```bash
 cd multicloud-console/deploy/container
 ./init-env.sh                       # .env 생성 (비밀값 자동 생성, 권한 600)
-podman compose up -d --build        # docker compose 도 동일
-podman compose exec web mcc-entrypoint cli create-admin --email admin@example.com
-podman compose exec web mcc-entrypoint demo-seed   # 선택
+docker compose up -d --build
+docker compose exec web mcc-entrypoint cli create-admin --email admin@example.com   # 임시 비밀번호 출력
+docker compose exec web mcc-entrypoint demo-seed   # 선택
 ```
 
-웹은 `127.0.0.1:3000`에만 열립니다. 외부 접속은 호스트의 nginx 등에서 TLS로 받아 프록시하고, `.env`의 `APP_URL`을 실제 주소로, `TRUST_PROXY=true`로 바꾸세요. DB 데이터는 `pgdata` 볼륨에 저장됩니다.
+- 웹은 `127.0.0.1:3000`에만 열립니다. 외부 접속은 호스트의 nginx 등에서 TLS로 받아 프록시하고, `.env`의 `APP_URL`을 실제 주소로, `TRUST_PROXY=true`로 바꾸세요.
+- DB 데이터는 `pgdata` 볼륨에 저장됩니다. `docker compose down`은 데이터를 남기지만 **`down -v`는 볼륨까지 지웁니다.**
+- 컨테이너는 root가 아닌 `node` 사용자로 실행되고, 비정상 종료 시 자동으로 다시 시작합니다. worker는 종료 신호를 받으면 진행 중인 수집을 마치고 끝납니다(최대 10분).
+- 웹 시작 로그의 `prisma:warn Prisma failed to detect the libssl/openssl version` 경고는 마이그레이션 도구가 내는 것으로, 마이그레이션은 정상 적용됩니다.
+
+### 운영 명령
+
+```bash
+docker compose ps                         # web 이 (healthy) 면 정상
+docker compose logs -f web worker         # 로그
+docker compose exec web mcc-entrypoint cli reset-password --email admin@example.com
+docker compose exec web mcc-entrypoint cli collect --account 운영-AWS
+```
+
+### 업그레이드
+
+```bash
+git pull
+docker compose up -d --build      # 새 이미지로 교체, 웹 시작 시 마이그레이션 자동 적용
+```
+
+업그레이드 전에 아래 방법으로 백업해 두세요.
+
+### 백업과 복원
+
+```bash
+# 백업
+docker compose exec -T db pg_dump -U mcc -Fc mcc > mcc-$(date +%Y%m%d-%H%M).dump
+
+# 복원 (현재 데이터를 백업 시점으로 되돌림)
+docker compose stop web worker
+docker compose exec -T db pg_restore -U mcc -d mcc --clean --if-exists --single-transaction --no-owner < mcc-20261211-0300.dump
+docker compose start web worker
+```
+
+클라우드 자격증명은 `.env`의 `ENCRYPTION_KEY`로 암호화되어 있으니 `.env`도 함께 안전하게 보관하세요.
+
+### 프록시 뒤에서 빌드·실행
+
+- 이미지 빌드 중 `registry.npmjs.org`와 `binaries.prisma.sh`에 접속합니다. Podman은 호스트의 `HTTP_PROXY`/`HTTPS_PROXY` 환경변수를 빌드에 자동으로 넘기고, Docker는 `~/.docker/config.json`의 `proxies` 설정을 사용합니다.
+- HTTPS를 검사하는 사내 프록시라면 그 루트 CA를 `deploy/container/ca-certs/`에 `*.crt`로 넣고 다시 빌드하세요. 빌드와 실행(클라우드 API 호출) 모두에서 신뢰합니다.
+- 운영 중 클라우드 API 호출을 프록시로 보내려면 `.env`에 `HTTPS_PROXY=http://proxy:3128`, `NODE_USE_ENV_PROXY=1`을 추가하고 `docker compose up -d`로 다시 만드세요.
 
 ---
 

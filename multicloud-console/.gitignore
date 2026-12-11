@@ -12,3 +12,6 @@ next-env.d.ts
 !.env.example
 # Prisma 생성 코드 (npm install 시 postinstall로 생성)
 /src/generated
+
+# 사내 CA 인증서 (deploy/container/ca-certs/README.md 참고)
+/deploy/container/ca-certs/*.crt

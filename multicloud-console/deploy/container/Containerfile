@@ -5,10 +5,15 @@
 FROM docker.io/library/node:22-bookworm-slim AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
+# 사내 SSL 검사 프록시 CA (선택): deploy/container/ca-certs/*.crt 를 하나로 합쳐 빌드와 실행 모두에서 신뢰한다.
+# 인증서가 없으면 빈 파일이 되고 아무 영향이 없다.
+COPY deploy/container/ca-certs/ /tmp/ca-certs/
+RUN for f in /tmp/ca-certs/*.crt; do [ -f "$f" ] && cat "$f" && echo; done > /usr/local/share/mcc-extra-ca.pem; true
 # 의존성 레이어 캐시: package*.json 과 Prisma 스키마만 먼저 복사 (postinstall 에서 prisma generate 실행)
 COPY package.json package-lock.json prisma.config.ts ./
 COPY prisma ./prisma
-RUN npm ci --include=dev --no-audit --no-fund --loglevel=error
+RUN if [ -s /usr/local/share/mcc-extra-ca.pem ]; then export NODE_EXTRA_CA_CERTS=/usr/local/share/mcc-extra-ca.pem; fi; \
+    npm ci --include=dev --no-audit --no-fund --loglevel=error
 COPY . .
 RUN npm run build
 
@@ -16,6 +21,7 @@ FROM docker.io/library/node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
 COPY --from=build --chown=node:node /app /app
+COPY --from=build /usr/local/share/mcc-extra-ca.pem /usr/local/share/mcc-extra-ca.pem
 COPY --chmod=0755 deploy/container/entrypoint.sh /usr/local/bin/mcc-entrypoint
 USER node
 EXPOSE 3000
